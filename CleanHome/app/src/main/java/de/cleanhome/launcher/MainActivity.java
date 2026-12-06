@@ -3318,8 +3318,8 @@ public class MainActivity extends Activity {
             case "media": {
                 String a = q.get("a");
                 if (npCtrl == null && npRemote != null) {
-                    String cmd = "next".equals(a) ? "next" : "prev".equals(a) ? "previous" : (npRemote.playing ? "pause" : "play");
-                    ui.post(() -> spControl(cmd));
+                    String spCmd = "next".equals(a) ? "next" : "prev".equals(a) ? "previous" : (npRemote.playing ? "pause" : "play");
+                    ui.post(() -> spControl(spCmd));
                     return null;
                 }
                 int key = "next".equals(a) ? KeyEvent.KEYCODE_MEDIA_NEXT
