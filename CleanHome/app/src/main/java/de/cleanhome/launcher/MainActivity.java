@@ -462,6 +462,7 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(BLACK);
         // Raster + Rand-Abdunklung werden EINMAL in ein Bild gerechnet (statt zwei Vollbild-Ebenen pro Frame)
         root.addView(new StaticBackground(this), new FrameLayout.LayoutParams(-1, -1));
+        root.addView(buildAmbient(), new FrameLayout.LayoutParams(-1, -1));
 
         glow = new GradientDrawable();
         glow.setGradientType(GradientDrawable.RADIAL_GRADIENT);
@@ -3630,7 +3631,13 @@ public class MainActivity extends Activity {
 
     private LinearLayout npSection;
     private ImageView npArt;
-    private TextView npApp, npTitle, npArtist, npTime, npPlay;
+    private TextView npApp, npTitle, npArtist, npTime;
+    private MediaKey npPlay;
+    private final MediaKey[] npKeys = new MediaKey[3];
+    private ImageView npAmbient;          // Vollbild-Hintergrund in den Cover-Farben
+    private View npAmbientWrap;
+    private boolean npAmbientOn;
+    private android.animation.ObjectAnimator npAmbientDrift;
     private View npBar;
     private GradientDrawable npBg;
     private int npColor = BLUE;
@@ -3698,10 +3705,8 @@ public class MainActivity extends Activity {
             Drawable d = spArt != null ? new android.graphics.drawable.BitmapDrawable(getResources(), spArt)
                     : (app != null ? (app.banner != null ? app.banner : app.icon) : null);
             npArt.setImageDrawable(d);
-            npColor = spArt != null ? dominantColor(d) : 0xFF1DB954;
-            npBg.setColors(new int[]{withAlpha(npColor, 0x55), withAlpha(npColor, 0x14), SURFACE});
+            applyNpColors(d, spArt != null ? dominantColor(d) : 0xFF1DB954);
             if (onTv) wizOnCover(npColor);
-            if (Build.VERSION.SDK_INT >= 28) npArt.setOutlineSpotShadowColor(npColor);
         }
         npPlay.setText(s.playing ? "❚❚" : "▶");
         setEq(s.playing);
@@ -3753,7 +3758,8 @@ public class MainActivity extends Activity {
         npArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
         npArt.setBackground(rounded(0xFF161616, 0, R_M));
         npArt.setClipToOutline(true);
-        card.addView(npArt, new LinearLayout.LayoutParams(dp(84), dp(84)));
+        npArt.setElevation(dp(10));
+        card.addView(npArt, new LinearLayout.LayoutParams(dp(96), dp(96)));
 
         LinearLayout info = new LinearLayout(this);
         info.setOrientation(LinearLayout.VERTICAL);
@@ -3812,11 +3818,18 @@ public class MainActivity extends Activity {
 
         LinearLayout ctr = new LinearLayout(this);
         ctr.setGravity(Gravity.CENTER_VERTICAL);
+        ctr.setClipChildren(false);
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
         card.addView(ctr);
-        ctr.addView(mediaBtn("◀◀", () -> { if (npCtrl != null) npCtrl.getTransportControls().skipToPrevious(); else if (npRemote != null) spControl("previous"); }));
-        npPlay = mediaBtn("❚❚", this::togglePlay);
-        ctr.addView(npPlay, lpLeft(10));
-        ctr.addView(mediaBtn("▶▶", () -> { if (npCtrl != null) npCtrl.getTransportControls().skipToNext(); else if (npRemote != null) spControl("next"); }), lpLeft(10));
+        npKeys[0] = mediaKey(MediaKey.PREV, () -> { if (npCtrl != null) npCtrl.getTransportControls().skipToPrevious(); else if (npRemote != null) spControl("previous"); });
+        npKeys[1] = npPlay = mediaKey(MediaKey.PLAY, this::togglePlay);
+        npKeys[2] = mediaKey(MediaKey.NEXT, () -> { if (npCtrl != null) npCtrl.getTransportControls().skipToNext(); else if (npRemote != null) spControl("next"); });
+        ctr.addView(npKeys[0], new LinearLayout.LayoutParams(dp(58), dp(58)));
+        LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(dp(76), dp(76));
+        pl.leftMargin = dp(4); pl.rightMargin = dp(4);
+        ctr.addView(npPlay, pl);
+        ctr.addView(npKeys[2], new LinearLayout.LayoutParams(dp(58), dp(58)));
         return npSection;
     }
 
@@ -3857,29 +3870,235 @@ public class MainActivity extends Activity {
         if (on) eqVisibilityCheck();          // im Hintergrund/unsichtbar sofort wieder pausieren
     }
 
-    private TextView mediaBtn(String s, Runnable action) {
-        TextView t = tv(14, WHITE, fMono);
-        t.setText(s);
-        t.setGravity(Gravity.CENTER);
+    private MediaKey mediaKey(int type, Runnable action) {
+        MediaKey t = new MediaKey(type);
         t.setFocusable(true);
         t.setClickable(true);
-        GradientDrawable d = rounded(0xFF161616, BORDER, R_L);
-        t.setBackground(d);
-        t.setMinWidth(dp(54));
-        t.setPadding(dp(14), dp(12), dp(14), dp(12));
-        focusStyle(t, d, R_L, 1.08f, 0xFF161616, 0xFF262626, (v, has) -> {
+        t.setOnFocusChangeListener((v, has) -> {
+            t.setLit(has);
             if (has) {
                 setHero(String.valueOf(npTitle.getText()), npCtrl != null ? npCtrl.getPackageName() : (npRemote != null ? SPOTIFY_PKG : ""), npColor);
                 heroHint.setText("  Optionen");
             }
+            ui.removeCallbacks(ambientCheck);
+            ui.postDelayed(ambientCheck, has ? 0 : 80);
         });
-        t.setOnClickListener(v -> action.run());
+        t.setOnClickListener(v -> { t.pulse(); action.run(); });
         t.setOnKeyListener((v, k, e) -> {
             if (k != KeyEvent.KEYCODE_DPAD_DOWN) return false;
             if (e.getAction() == KeyEvent.ACTION_DOWN && !backToTile()) focusFirst();
             return true;
         });
         return t;
+    }
+
+    // ---- "Jetzt laeuft": Cover-Farben fuellen den ganzen Bildschirm, solange man auf den Tasten steht
+    private View buildAmbient() {
+        FrameLayout f = new FrameLayout(this);
+        f.setAlpha(0f);
+        f.setVisibility(View.GONE);
+        npAmbient = new ImageView(this);
+        npAmbient.setScaleType(ImageView.ScaleType.FIT_XY);
+        android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
+        cm.setSaturation(1.7f);                                   // Farben satter ...
+        android.graphics.ColorMatrix dim = new android.graphics.ColorMatrix();
+        dim.setScale(0.72f, 0.72f, 0.72f, 1f);                    // ... aber dunkel genug fuer Text
+        cm.postConcat(dim);
+        npAmbient.setColorFilter(new android.graphics.ColorMatrixColorFilter(cm));
+        f.addView(npAmbient, new FrameLayout.LayoutParams(-1, -1));
+        View shade = new View(this);                               // oben/unten abdunkeln, Mitte leuchtet
+        shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x99000000, 0x14000000, 0x33000000, 0xE6000000}));
+        f.addView(shade, new FrameLayout.LayoutParams(-1, -1));
+        f.setLayerType(View.LAYER_TYPE_HARDWARE, null);          // Ein-/Ausblenden = nur Komposition
+        npAmbientWrap = f;
+        return f;
+    }
+
+    private final Runnable ambientCheck = () -> {
+        View f = getCurrentFocus();
+        boolean in = false;
+        for (MediaKey k : npKeys) if (k != null && k == f) in = true;
+        showAmbient(in && npSection.getVisibility() == View.VISIBLE);
+    };
+
+    private void showAmbient(boolean on) {
+        if (npAmbientWrap == null || on == npAmbientOn) return;
+        npAmbientOn = on;
+        npAmbientWrap.animate().cancel();
+        npArt.animate().scaleX(on ? 1.08f : 1f).scaleY(on ? 1.08f : 1f).translationZ(on ? dp(14) : 0)
+                .setDuration(380).setInterpolator(new DecelerateInterpolator(1.8f)).start();
+        npBg.setStroke(dp(1), on ? withAlpha(npColor, 0x88) : BORDER);
+        if (on) {
+            npAmbientWrap.setVisibility(View.VISIBLE);
+            npAmbientWrap.animate().alpha(1f).setDuration(520).setInterpolator(new DecelerateInterpolator()).start();
+            if (npAmbientDrift == null) {                          // langsames "Atmen" der Farbwolken
+                npAmbientDrift = android.animation.ObjectAnimator.ofPropertyValuesHolder(npAmbient,
+                        android.animation.PropertyValuesHolder.ofFloat("scaleX", 1.05f, 1.22f),
+                        android.animation.PropertyValuesHolder.ofFloat("scaleY", 1.05f, 1.22f),
+                        android.animation.PropertyValuesHolder.ofFloat("rotation", -2f, 2f));
+                npAmbientDrift.setDuration(9000);
+                npAmbientDrift.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+                npAmbientDrift.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+                npAmbientDrift.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+            }
+            if (!npAmbientDrift.isStarted()) npAmbientDrift.start();
+        } else {
+            npAmbientWrap.animate().alpha(0f).setDuration(360).withEndAction(() -> {
+                if (!npAmbientOn) {
+                    npAmbientWrap.setVisibility(View.GONE);
+                    if (npAmbientDrift != null) npAmbientDrift.cancel();
+                }
+            }).start();
+        }
+    }
+
+    /** Cover-Farbe auf Karte, Fortschritt, Equalizer, Tasten und Vollbild-Hintergrund verteilen. */
+    private void applyNpColors(Drawable art, int color) {
+        npColor = color;
+        npBg.setColors(new int[]{withAlpha(color, 0x66), withAlpha(color, 0x1C), 0xE60A0A0A});
+        npBg.setStroke(dp(1), npAmbientOn ? withAlpha(color, 0x88) : BORDER);
+        npBar.setBackgroundColor(lighten(color));
+        for (View b : eqBars) if (b != null) b.setBackgroundColor(lighten(color));
+        for (MediaKey k : npKeys) if (k != null) k.setAccent(color);
+        if (Build.VERSION.SDK_INT >= 28) { npArt.setOutlineSpotShadowColor(color); npArt.setOutlineAmbientShadowColor(color); }
+        npAmbient.setImageBitmap(ambientBitmap(art, color));
+    }
+
+    private static int lighten(int c) {
+        float[] hsv = new float[3];
+        Color.colorToHSV(c, hsv);
+        hsv[1] = Math.min(hsv[1], 0.55f);
+        hsv[2] = 1f;
+        return Color.HSVToColor(hsv);
+    }
+
+    /** Winziges, weichgezeichnetes Abbild des Covers - gross gezogen ergibt das weiche Farbwolken. */
+    private Bitmap ambientBitmap(Drawable art, int color) {
+        int w = 24, h = 14;
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        c.drawColor(withAlpha(color, 0xFF));
+        try {
+            if (art != null) {
+                Drawable d = art.getConstantState() != null ? art.getConstantState().newDrawable().mutate() : art;
+                int iw = Math.max(1, d.getIntrinsicWidth()), ih = Math.max(1, d.getIntrinsicHeight());
+                float sc = Math.max(w / (float) iw, h / (float) ih);
+                int dw = Math.round(iw * sc), dh = Math.round(ih * sc);
+                d.setBounds((w - dw) / 2, (h - dh) / 2, (w - dw) / 2 + dw, (h - dh) / 2 + dh);
+                d.draw(c);
+            }
+        } catch (Exception ignored) { }
+        boxBlur(b, 2);
+        boxBlur(b, 2);
+        return b;
+    }
+
+    /** Runde Medientaste mit gezeichnetem Symbol, leuchtendem Ring in Cover-Farbe und weichem Zoom. */
+    private final class MediaKey extends View {
+        static final int PREV = 0, PLAY = 1, NEXT = 2;
+        private final int type;
+        private boolean playing = true;
+        private float f;                 // 0 = normal, 1 = markiert
+        private float press;             // kurzer Druck-Puls
+        private int accent = BLUE;
+        private final android.graphics.Paint pFill = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Paint pRing = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Paint pIcon = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path path = new android.graphics.Path();
+        private ValueAnimator anim;
+
+        MediaKey(int type) {
+            super(MainActivity.this);
+            this.type = type;
+            pRing.setStyle(android.graphics.Paint.Style.STROKE);
+        }
+
+        /** Kompatibel zu frueher: "❚❚" = Pause-Symbol, alles andere = Play. */
+        void setText(CharSequence s) { boolean p = "❚❚".contentEquals(s); if (p != playing) { playing = p; invalidate(); } }
+        void setAccent(int c) { accent = c; invalidate(); }
+
+        void setLit(boolean on) {
+            if (anim != null) anim.cancel();
+            anim = ValueAnimator.ofFloat(f, on ? 1f : 0f);
+            anim.setDuration(on ? 240 : 180);
+            anim.setInterpolator(new DecelerateInterpolator(1.6f));
+            anim.addUpdateListener(a -> {
+                f = (float) a.getAnimatedValue();
+                float sc = 1f + 0.14f * f;
+                setScaleX(sc); setScaleY(sc);
+                invalidate();
+            });
+            anim.start();
+        }
+
+        void pulse() {
+            ValueAnimator a = ValueAnimator.ofFloat(1f, 0f);
+            a.setDuration(420);
+            a.setInterpolator(new DecelerateInterpolator());
+            a.addUpdateListener(x -> { press = (float) x.getAnimatedValue(); invalidate(); });
+            a.start();
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float cx = getWidth() / 2f, cy = getHeight() / 2f;
+            float r = Math.min(cx, cy) - dp(7);
+            boolean main = type == PLAY;
+            // Leuchtring (mehrere weiche Ringe statt teurem Schatten)
+            if (f > 0.01f) {
+                for (int i = 3; i >= 1; i--) {
+                    pRing.setStrokeWidth(dp(2) * i);
+                    pRing.setColor(withAlpha(accent, (int) (f * (i == 1 ? 230 : i == 2 ? 90 : 40))));
+                    c.drawCircle(cx, cy, r + dp(2) + dp(1) * i, pRing);
+                }
+            }
+            if (press > 0.01f) {                                   // Welle beim Druecken
+                pRing.setStrokeWidth(dp(2));
+                pRing.setColor(withAlpha(lighten(accent), (int) (press * 200)));
+                c.drawCircle(cx, cy, r + dp(6) * (1.6f - press), pRing);
+            }
+            int fill, icon;
+            if (main) { fill = 0xFFFFFFFF; icon = 0xFF000000; }
+            else {
+                int a = (int) (0x1F + (0xFF - 0x1F) * f);
+                fill = (a << 24) | 0xFFFFFF;
+                icon = f > 0.5f ? 0xFF000000 : 0xFFFFFFFF;
+            }
+            pFill.setColor(fill);
+            c.drawCircle(cx, cy, r, pFill);
+            if (!main && f < 0.99f) {                              // feiner Rand im Ruhezustand
+                pRing.setStrokeWidth(dp(1));
+                pRing.setColor(withAlpha(0xFFFFFF, (int) (0x40 * (1 - f))));
+                c.drawCircle(cx, cy, r, pRing);
+            }
+            pIcon.setColor(icon);
+            float s = r * (main ? 0.42f : 0.36f);
+            path.reset();
+            if (type == PLAY) {
+                if (playing) {                                     // Pause: zwei runde Balken
+                    float bw = s * 0.42f, gap = s * 0.38f;
+                    c.drawRoundRect(cx - gap - bw, cy - s, cx - gap, cy + s, bw / 2, bw / 2, pIcon);
+                    c.drawRoundRect(cx + gap, cy - s, cx + gap + bw, cy + s, bw / 2, bw / 2, pIcon);
+                } else {                                           // Play: Dreieck, optisch zentriert
+                    float ox = s * 0.18f;
+                    path.moveTo(cx - s * 0.8f + ox, cy - s);
+                    path.lineTo(cx + s + ox, cy);
+                    path.lineTo(cx - s * 0.8f + ox, cy + s);
+                    path.close();
+                    c.drawPath(path, pIcon);
+                }
+            } else {
+                float dir = type == NEXT ? 1f : -1f;
+                float bw = s * 0.26f;
+                path.moveTo(cx - dir * s * 0.75f, cy - s * 0.9f);  // Dreieck
+                path.lineTo(cx + dir * s * 0.55f, cy);
+                path.lineTo(cx - dir * s * 0.75f, cy + s * 0.9f);
+                path.close();
+                c.drawPath(path, pIcon);
+                float bx = cx + dir * s * 0.62f;                   // Balken
+                c.drawRoundRect(Math.min(bx, bx + dir * bw), cy - s * 0.9f, Math.max(bx, bx + dir * bw), cy + s * 0.9f, bw / 2, bw / 2, pIcon);
+            }
+        }
     }
 
     private void togglePlay() {
@@ -3968,6 +4187,7 @@ public class MainActivity extends Activity {
         if (md == null) {
             boolean hadFocus = npSection.findFocus() != null;
             npSection.setVisibility(View.GONE);
+            showAmbient(false);
             setEq(false);
             ui.removeCallbacks(npTick);
             npKey = null;
@@ -3995,12 +4215,8 @@ public class MainActivity extends Activity {
             Drawable d = art != null ? new android.graphics.drawable.BitmapDrawable(getResources(), art)
                     : (app != null ? (app.banner != null ? app.banner : app.icon) : null);
             npArt.setImageDrawable(d);
-            npColor = dominantColor(d);
-            npBg.setColors(new int[]{withAlpha(npColor, 0x55), withAlpha(npColor, 0x14), SURFACE});
+            applyNpColors(d, dominantColor(d));
             wizOnCover(npColor);
-            if (Build.VERSION.SDK_INT >= 28) {
-                npArt.setOutlineSpotShadowColor(npColor);
-            }
         }
         android.media.session.PlaybackState st = c.getPlaybackState();
         boolean playing = st != null && st.getState() == android.media.session.PlaybackState.STATE_PLAYING;
