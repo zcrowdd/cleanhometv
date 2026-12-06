@@ -85,7 +85,7 @@ const K=new URLSearchParams(location.search).get('k')||'';
 function toast(t){const e=document.getElementById('toast');e.textContent=t;e.classList.add('on');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('on'),1400)}
 async function api(c,p={},msg){p.k=K;try{const r=await fetch('/api/'+c+'?'+new URLSearchParams(p));const j=await r.json();if(msg)toast(msg);if(navigator.vibrate)navigator.vibrate(12);return j}catch(e){toast('Keine Verbindung zum Stick')}}
 function copyNight(){const on=location.origin+'/api/night?on=1&k='+K,off=location.origin+'/api/night?on=0&k='+K;
- const t='Fokus Schlafen AN:\n'+on+'\n\nFokus Schlafen AUS:\n'+off;
+ const t='Fokus Schlafen AN:\\n'+on+'\\n\\nFokus Schlafen AUS:\\n'+off;
  if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(()=>toast('Links kopiert'))}
  else{prompt('Links für den iPhone-Kurzbefehl (kopieren):',t)}}
 function hex(c){return '#'+(c&0xFFFFFF).toString(16).padStart(6,'0')}
