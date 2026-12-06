@@ -2559,6 +2559,9 @@ public class MainActivity extends Activity {
         return st == null ? 0 : st.getState();
     }
 
+    /** Spotify spielt (Web API) - auf dem TV, Handy oder PC. */
+    private boolean remoteMusic() { SpotifyApi.State r = npRemote; return npCtrl == null && r != null && r.playing; }
+
     /** Der Kern: aus der Situation den gewuenschten Lichtzustand berechnen. {weiss?, farbe/kelvin, helligkeit} */
     private int[] lightTarget() {
         final int P = android.media.session.PlaybackState.STATE_PLAYING;
@@ -2576,7 +2579,7 @@ public class MainActivity extends Activity {
             android.media.session.MediaController music = null;
             for (android.media.session.MediaController c : watched)
                 if (stateOf(c) == P && appKind(c.getPackageName()) != K_VIDEO && c.getMetadata() != null) { music = c; break; }
-            if (music != null && npCtrl == music) t = new int[]{0, npColor, 70};      // Musik laeuft -> Cover-Farbe
+            if ((music != null && npCtrl == music) || remoteMusic()) t = new int[]{2, npColor, 70};   // Musik laeuft -> Cover-Farben
             else if (!appTileFocused()) t = new int[]{1, 4000, 55};                     // Einstellungen, Menue, Leiste -> neutrales Weiss
             else t = new int[]{0, lastAppColor, 70};                                    // Farbe der markierten Kachel
         } else {
@@ -2595,7 +2598,7 @@ public class MainActivity extends Activity {
             // Streaming-Dienste und Videos: CleanHome laesst die Lampen in Ruhe - sie laufen in dem Modus,
             // den sie vor CleanHome hatten (z. B. eigener Sync-/Szenen-Modus aus der WiZ-App).
             if (video != null || appKind(fg) == K_VIDEO) return null;
-            if (music != null && npCtrl == music && appKind(fg) != K_AUDIO) t = new int[]{0, npColor, 70};  // Musik aus anderer App
+            if ((music != null && npCtrl == music) || remoteMusic()) t = new int[]{2, npColor, 70};   // Musik (auch Spotify-App selbst) -> Cover-Farben
             else t = new int[]{0, brand, 60};                                          // andere App
             if (justLaunched) t[2] = 85;                                               // beim Start kurz kraeftig
         }
@@ -3185,14 +3188,16 @@ public class MainActivity extends Activity {
             return;
         }
         String key;
-        if (t[0] == 1) key = "w" + t[1] + ":" + t[2];
+        if (t[0] == 2) key = "p" + paletteKey() + ":" + t[2];
+        else if (t[0] == 1) key = "w" + t[1] + ":" + t[2];
         else key = "c" + (Color.red(t[1]) >> 3) + "," + (Color.green(t[1]) >> 3) + "," + (Color.blue(t[1]) >> 3) + ":" + t[2];
         if (key.equals(lightKey)) return;                          // schon so -> nichts senden
         long wait = LIGHT_MIN_GAP_MS - (android.os.SystemClock.uptimeMillis() - lightSentAt);
         if (wait > 0) { scheduleLights(wait); return; }            // zu schnell -> kurz spaeter
         lightKey = key;
         lightSentAt = android.os.SystemClock.uptimeMillis();
-        if (t[0] == 1) wiz.white(t[1], t[2]); else wiz.fadeTo(t[1], t[2]);
+        if (t[0] == 2 && npPalette.length > 1) wiz.fadeEach(npPalette.clone(), t[2]);   // jede Lampe eine Cover-Farbe
+        else if (t[0] == 1) wiz.white(t[1], t[2]); else wiz.fadeTo(t[1], t[2]);
         if (goxlrOn()) goxlr.color(t[0] == 1 ? 0xFFFFFF : WizLights.ledColor(t[1]));   // GoXLR leuchtet mit
         ui.removeCallbacks(resendLights);
         ui.postDelayed(resendLights, 1500);                       // einmal absichern
@@ -3706,7 +3711,7 @@ public class MainActivity extends Activity {
                     : (app != null ? (app.banner != null ? app.banner : app.icon) : null);
             npArt.setImageDrawable(d);
             applyNpColors(d, spArt != null ? dominantColor(d) : 0xFF1DB954);
-            if (onTv) wizOnCover(npColor);
+            wizOnCover(npColor);
         }
         npPlay.setText(s.playing ? "❚❚" : "▶");
         setEq(s.playing);
@@ -3717,6 +3722,7 @@ public class MainActivity extends Activity {
         }
         ui.removeCallbacks(npTick);
         ui.post(npTick);
+        scheduleLights(150);
     }
     private android.media.session.MediaSessionManager msm;
     private final List<android.media.session.MediaController> watched = new ArrayList<>();
@@ -3963,6 +3969,66 @@ public class MainActivity extends Activity {
         for (MediaKey k : npKeys) if (k != null) k.setAccent(color);
         if (Build.VERSION.SDK_INT >= 28) { npArt.setOutlineSpotShadowColor(color); npArt.setOutlineAmbientShadowColor(color); }
         npAmbient.setImageBitmap(ambientBitmap(art, color));
+        npPalette = palette(art, color);
+        scheduleLights(150);
+    }
+
+    private int[] npPalette = {BLUE};
+
+    private String paletteKey() {
+        StringBuilder sb = new StringBuilder();
+        for (int c : npPalette) sb.append(Integer.toHexString(c & 0xF0F0F0)).append('.');
+        return sb.toString();
+    }
+
+    /** Bis zu 4 deutlich verschiedene Farben aus dem Cover (wichtigste zuerst) - fuer die einzelnen Lampen. */
+    private static int[] palette(Drawable art, int fallback) {
+        try {
+            if (art == null) return new int[]{fallback};
+            Drawable d = art.getConstantState() != null ? art.getConstantState().newDrawable().mutate() : art;
+            Bitmap b = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888);
+            d.setBounds(0, 0, 20, 20);
+            d.draw(new Canvas(b));
+            double[] wt = new double[12], rs = new double[12], gs = new double[12], bs = new double[12];
+            float[] hsv = new float[3];
+            for (int y = 0; y < 20; y++) for (int x = 0; x < 20; x++) {
+                int px = b.getPixel(x, y);
+                if (Color.alpha(px) < 128) continue;
+                Color.colorToHSV(px, hsv);
+                if (hsv[1] < 0.25f || hsv[2] < 0.2f) continue;          // Grau/Schwarz/Weiss zaehlt nicht
+                int bin = Math.min(11, (int) (hsv[0] / 30f));
+                double w = hsv[1] * hsv[2];
+                wt[bin] += w; rs[bin] += Color.red(px) * w; gs[bin] += Color.green(px) * w; bs[bin] += Color.blue(px) * w;
+            }
+            b.recycle();
+            List<Integer> out = new ArrayList<>();
+            List<Float> hues = new ArrayList<>();
+            double top = 0;
+            for (double v : wt) top = Math.max(top, v);
+            if (top < 1.5) return new int[]{fallback};
+            boolean[] used = new boolean[12];
+            for (int n = 0; n < 4; n++) {
+                int best = -1;
+                for (int i = 0; i < 12; i++) if (!used[i] && (best < 0 || wt[i] > wt[best])) best = i;
+                if (best < 0 || wt[best] < top * 0.12) break;
+                used[best] = true;
+                int c = Color.rgb((int) (rs[best] / wt[best]), (int) (gs[best] / wt[best]), (int) (bs[best] / wt[best]));
+                Color.colorToHSV(c, hsv);
+                boolean near = false;
+                for (float h : hues) { float dh = Math.abs(h - hsv[0]); if (Math.min(dh, 360 - dh) < 40) near = true; }
+                if (near) { n--; continue; }
+                hues.add(hsv[0]);
+                hsv[1] = Math.max(hsv[1], 0.6f);
+                hsv[2] = Math.max(hsv[2], 0.85f);
+                out.add(Color.HSVToColor(hsv));
+            }
+            if (out.isEmpty()) return new int[]{fallback};
+            int[] r = new int[out.size()];
+            for (int i = 0; i < r.length; i++) r[i] = out.get(i);
+            return r;
+        } catch (Exception e) {
+            return new int[]{fallback};
+        }
     }
 
     private static int lighten(int c) {
@@ -4664,6 +4730,17 @@ public class MainActivity extends Activity {
         if (nightActive || lightManual != null || !wizOn || !wiz.hasLamps()) return;
         int h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
         int dim = (h >= 23 || h < 6) ? 25 : 45;
+        boolean music = remoteMusic() || (npCtrl != null && stateOf(npCtrl) == android.media.session.PlaybackState.STATE_PLAYING
+                && appKind(npCtrl.getPackageName()) != K_VIDEO);
+        if (music) {                                 // Musik laeuft: Lampen in den Cover-Farben statt Ecken-Farben
+            String k = "saverp" + paletteKey() + ":" + dim;
+            if (k.equals(lightKey)) return;
+            lightKey = k;
+            lightSentAt = android.os.SystemClock.uptimeMillis();
+            ui.removeCallbacks(resendLights);
+            wiz.fadeEach(npPalette.clone(), dim);
+            return;
+        }
         lightKey = "saver" + cornerStep;           // beim Verlassen wird sicher neu gesendet
         lightSentAt = android.os.SystemClock.uptimeMillis();
         ui.removeCallbacks(resendLights);
