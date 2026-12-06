@@ -262,6 +262,7 @@ public class MainActivity extends Activity {
         closeVideoSession();              // aus einer Video-App zurueck -> ggf. in "Weiterschauen"
         // Zurueck/Home: Streaming-Apps um ihre aktuelle Weiterschauen-Liste bitten (jetzt und nach 2 Min. nochmal)
         ContinueWatching.refresh(this);
+        ui.removeCallbacks(spTick); ui.post(spTick);   // Spotify (Handy/PC/TV) abfragen
         ui.removeCallbacks(cwRefresh); ui.postDelayed(cwRefresh, 300);   // Reihe gleich neu sortieren
         ui.removeCallbacks(cwLater); ui.postDelayed(cwLater, 120_000);
         // Solange CleanHome vorne ist, geht der Stick nie in den schwarzen Ruhezustand
@@ -301,6 +302,7 @@ public class MainActivity extends Activity {
         scheduleLights(400);
         for (android.animation.ObjectAnimator a : eqAnims) if (a != null && a.isStarted()) a.pause();
         ui.removeCallbacks(npTick);           // Fortschritt nur zaehlen, wenn man ihn sieht
+        ui.removeCallbacks(spTick);
     }
 
     /** Wenig Speicher und CleanHome nicht vorne: Kachelbilder freigeben, beim Zurueckkommen neu laden. */
@@ -3284,8 +3286,42 @@ public class MainActivity extends Activity {
                 try { am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, dir, android.media.AudioManager.FLAG_SHOW_UI); } catch (Exception ignored) { }
                 return null;
             }
+            case "spotify": {
+                try {
+                    org.json.JSONObject o = new org.json.JSONObject();
+                    o.put("connected", SpotifyApi.connected(this));
+                    o.put("client", SpotifyApi.clientId(this));
+                    o.put("redirect", SpotifyApi.REDIRECT);
+                    return o.toString();
+                } catch (Exception e) { return "{}"; }
+            }
+            case "spotifyauth": {
+                String cid = q.get("client");
+                if (cid == null || !cid.trim().matches("[0-9a-fA-F]{32}")) return "{\"ok\":false,\"reason\":\"Client-ID sieht nicht richtig aus (32 Zeichen)\"}";
+                try {
+                    String url = SpotifyApi.authUrl(this, cid, localIp() + ":" + RemoteServer.PORT);
+                    return new org.json.JSONObject().put("ok", true).put("url", url).toString();
+                } catch (Exception e) { return "{\"ok\":false}"; }
+            }
+            case "spotifyoff": {
+                SpotifyApi.disconnect(this);
+                ui.post(spTick);
+                return null;
+            }
+            case "spotify-cb": {
+                String err = SpotifyApi.finish(this, q.get("code"), q.get("state"), q.get("error"));
+                if (err == null) ui.post(() -> { ui.removeCallbacks(spTick); ui.post(spTick); });
+                String msg = err == null ? "<h2 style='color:#1DB954'>✓ Spotify verbunden</h2><p>Der Fernseher zeigt jetzt, was auf deinem Konto läuft – egal ob auf Handy, PC oder TV. Du kannst diese Seite schließen.</p>"
+                        : "<h2>Hat nicht geklappt</h2><p>" + android.text.Html.escapeHtml(err) + "</p>";
+                return "<meta name=viewport content='width=device-width'><body style='background:#000;color:#ededed;font-family:-apple-system,sans-serif;padding:40px 24px'><p style='color:#666;font:11px monospace;letter-spacing:.14em'>CLEANHOME</p>" + msg;
+            }
             case "media": {
                 String a = q.get("a");
+                if (npCtrl == null && npRemote != null) {
+                    String cmd = "next".equals(a) ? "next" : "prev".equals(a) ? "previous" : (npRemote.playing ? "pause" : "play");
+                    ui.post(() -> spControl(cmd));
+                    return null;
+                }
                 int key = "next".equals(a) ? KeyEvent.KEYCODE_MEDIA_NEXT
                         : "prev".equals(a) ? KeyEvent.KEYCODE_MEDIA_PREVIOUS : KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
                 android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
@@ -3336,6 +3372,12 @@ public class MainActivity extends Activity {
                         o.put("playing", stateOf(c) == android.media.session.PlaybackState.STATE_PLAYING);
                         AppInfo a = find(c.getPackageName());
                         if (a != null) o.put("app", a.label);
+                    } else if (npRemote != null) {
+                        SpotifyApi.State r = npRemote;
+                        o.put("title", r.title);
+                        o.put("artist", r.artist + (r.device.isEmpty() ? "" : " · " + r.device));
+                        o.put("playing", r.playing);
+                        o.put("app", "Spotify");
                     }
                     String fg = homeVisible ? null : fgPkg();
                     AppInfo f = fg != null ? find(fg) : null;
@@ -3594,6 +3636,83 @@ public class MainActivity extends Activity {
     private int npColor = BLUE;
     private String npKey;
     private android.media.session.MediaController npCtrl;
+    private SpotifyApi.State npRemote;                   // Spotify auf Handy/PC/TV (Web API), wenn keine lokale Sitzung
+    private volatile SpotifyApi.State spNow;
+    private volatile Bitmap spArt;
+    private volatile boolean spBusy;
+    private static final String SPOTIFY_PKG = "com.spotify.tv.android";
+
+    /** Fragt alle paar Sekunden bei Spotify nach, was auf dem Konto laeuft (nur solange CleanHome vorne ist). */
+    private final Runnable spTick = new Runnable() {
+        @Override public void run() {
+            ui.removeCallbacks(this);
+            if (!isFront || !SpotifyApi.connected(MainActivity.this)) {
+                if (spNow != null) { spNow = null; pickController(); }
+                return;
+            }
+            if (spBusy) { ui.postDelayed(this, 2000); return; }
+            spBusy = true;
+            new Thread(() -> {
+                SpotifyApi.State s = SpotifyApi.now(MainActivity.this);
+                Bitmap art = s != null ? SpotifyApi.image(s.img) : null;
+                ui.post(() -> {
+                    spBusy = false;
+                    spNow = s;
+                    spArt = art;
+                    pickController();
+                    long next = s != null && s.playing ? 5_000
+                            : (saverDeep ? 60_000 : 20_000);         // nichts laeuft -> seltener fragen
+                    if (isFront) ui.postDelayed(spTick, next);
+                });
+            }, "spotify").start();
+        }
+    };
+
+    private void spControl(String cmd) {
+        SpotifyApi.State r = npRemote;
+        if (r != null && (cmd.equals("play") || cmd.equals("pause"))) {   // sofort anzeigen, Spotify zieht nach
+            r.playing = cmd.equals("play");
+            r.prog += r.playing ? 0 : android.os.SystemClock.elapsedRealtime() - r.at;
+            r.at = android.os.SystemClock.elapsedRealtime();
+            npPlay.setText(r.playing ? "❚❚" : "▶");
+            setEq(r.playing);
+        }
+        new Thread(() -> {
+            SpotifyApi.control(MainActivity.this, cmd);
+            ui.postDelayed(spTick, 700);
+        }, "spotifyCtl").start();
+    }
+
+    private void showSpotify(SpotifyApi.State s) {
+        npCtrl = null;
+        npRemote = s;
+        boolean onTv = "TV".equalsIgnoreCase(s.deviceType) || "STB".equalsIgnoreCase(s.deviceType);
+        String dev = s.device == null || s.device.isEmpty() ? "" : "  ·  " + s.device;
+        npApp.setText(("Spotify" + dev + "  ·  ♪").toUpperCase(Locale.GERMANY));
+        npTitle.setText(s.title.isEmpty() ? "Unbekannt" : s.title);
+        npArtist.setText(s.artist);
+        String key = "sp|" + s.title + "|" + s.artist + "|" + (spArt != null);
+        if (!key.equals(npKey)) {
+            npKey = key;
+            AppInfo app = find(SPOTIFY_PKG);
+            Drawable d = spArt != null ? new android.graphics.drawable.BitmapDrawable(getResources(), spArt)
+                    : (app != null ? (app.banner != null ? app.banner : app.icon) : null);
+            npArt.setImageDrawable(d);
+            npColor = spArt != null ? dominantColor(d) : 0xFF1DB954;
+            npBg.setColors(new int[]{withAlpha(npColor, 0x55), withAlpha(npColor, 0x14), SURFACE});
+            if (onTv) wizOnCover(npColor);
+            if (Build.VERSION.SDK_INT >= 28) npArt.setOutlineSpotShadowColor(npColor);
+        }
+        npPlay.setText(s.playing ? "❚❚" : "▶");
+        setEq(s.playing);
+        if (npSection.getVisibility() != View.VISIBLE) {
+            npSection.setAlpha(0f);
+            npSection.setVisibility(View.VISIBLE);
+            npSection.animate().alpha(1f).setDuration(300).start();
+        }
+        ui.removeCallbacks(npTick);
+        ui.post(npTick);
+    }
     private android.media.session.MediaSessionManager msm;
     private final List<android.media.session.MediaController> watched = new ArrayList<>();
 
@@ -3694,10 +3813,10 @@ public class MainActivity extends Activity {
         LinearLayout ctr = new LinearLayout(this);
         ctr.setGravity(Gravity.CENTER_VERTICAL);
         card.addView(ctr);
-        ctr.addView(mediaBtn("◀◀", () -> { if (npCtrl != null) npCtrl.getTransportControls().skipToPrevious(); }));
+        ctr.addView(mediaBtn("◀◀", () -> { if (npCtrl != null) npCtrl.getTransportControls().skipToPrevious(); else if (npRemote != null) spControl("previous"); }));
         npPlay = mediaBtn("❚❚", this::togglePlay);
         ctr.addView(npPlay, lpLeft(10));
-        ctr.addView(mediaBtn("▶▶", () -> { if (npCtrl != null) npCtrl.getTransportControls().skipToNext(); }), lpLeft(10));
+        ctr.addView(mediaBtn("▶▶", () -> { if (npCtrl != null) npCtrl.getTransportControls().skipToNext(); else if (npRemote != null) spControl("next"); }), lpLeft(10));
         return npSection;
     }
 
@@ -3750,7 +3869,7 @@ public class MainActivity extends Activity {
         t.setPadding(dp(14), dp(12), dp(14), dp(12));
         focusStyle(t, d, R_L, 1.08f, 0xFF161616, 0xFF262626, (v, has) -> {
             if (has) {
-                setHero(String.valueOf(npTitle.getText()), npCtrl != null ? npCtrl.getPackageName() : "", npColor);
+                setHero(String.valueOf(npTitle.getText()), npCtrl != null ? npCtrl.getPackageName() : (npRemote != null ? SPOTIFY_PKG : ""), npColor);
                 heroHint.setText("  Optionen");
             }
         });
@@ -3764,6 +3883,7 @@ public class MainActivity extends Activity {
     }
 
     private void togglePlay() {
+        if (npCtrl == null && npRemote != null) { spControl(npRemote.playing ? "pause" : "play"); return; }
         if (npCtrl == null) return;
         android.media.session.PlaybackState st = npCtrl.getPlaybackState();
         if (st != null && st.getState() == android.media.session.PlaybackState.STATE_PLAYING)
@@ -3775,12 +3895,25 @@ public class MainActivity extends Activity {
         try {
             msm = (android.media.session.MediaSessionManager) getSystemService(MEDIA_SESSION_SERVICE);
             android.content.ComponentName cn = new android.content.ComponentName(this, MediaListener.class);
+            grantNotificationAccess(cn);
             msm.addOnActiveSessionsChangedListener(sessionsListener, cn, ui);
             onSessions(msm.getActiveSessions(cn));
         } catch (Exception e) {
             msm = null;   // Berechtigung fehlt -> Karte bleibt einfach aus
             updateNowPlaying(null);
         }
+    }
+
+    /** Mit WRITE_SECURE_SETTINGS (install.ps1) schaltet sich CleanHome die Musik-Erkennung selbst frei. */
+    private void grantNotificationAccess(android.content.ComponentName cn) {
+        try {
+            android.content.ContentResolver cr = getContentResolver();
+            String cur = android.provider.Settings.Secure.getString(cr, "enabled_notification_listeners");
+            String flat = cn.flattenToString();
+            if (cur != null && cur.contains(flat)) return;
+            android.provider.Settings.Secure.putString(cr, "enabled_notification_listeners",
+                    cur == null || cur.isEmpty() ? flat : cur + ":" + flat);
+        } catch (Exception ignored) { }   // Recht fehlt -> Spotify-Konto (Web API) zeigt trotzdem alles
     }
 
     private void releaseMedia() {
@@ -3821,11 +3954,16 @@ public class MainActivity extends Activity {
                 break;
             }
         }
+        SpotifyApi.State sp = spNow;
+        // Lokale Wiedergabe gewinnt - ausser sie ist pausiert und Spotify spielt woanders
+        boolean localPlaying = best != null && stateOf(best) == android.media.session.PlaybackState.STATE_PLAYING;
+        if (sp != null && !localPlaying && (best == null || sp.playing)) { showSpotify(sp); return; }
         updateNowPlaying(best);
     }
 
     private void updateNowPlaying(android.media.session.MediaController c) {
         npCtrl = c;
+        npRemote = null;
         android.media.MediaMetadata md = c != null ? c.getMetadata() : null;
         if (md == null) {
             boolean hadFocus = npSection.findFocus() != null;
@@ -3880,6 +4018,16 @@ public class MainActivity extends Activity {
     }
 
     private void updateProgress() {
+        SpotifyApi.State r = npRemote;
+        if (npCtrl == null && r != null) {
+            long pos = r.prog + (r.playing ? android.os.SystemClock.elapsedRealtime() - r.at : 0);
+            if (r.dur > 0) {
+                pos = Math.max(0, Math.min(pos, r.dur));
+                npBar.setScaleX(pos / (float) r.dur);
+                npTime.setText(fmtTime(pos) + " / " + fmtTime(r.dur));
+            }
+            return;
+        }
         if (npCtrl == null) return;
         android.media.session.PlaybackState st = npCtrl.getPlaybackState();
         android.media.MediaMetadata md = npCtrl.getMetadata();
@@ -4222,6 +4370,8 @@ public class MainActivity extends Activity {
             String t = c.getMetadata().getString(android.media.MediaMetadata.METADATA_KEY_TITLE);
             String a = c.getMetadata().getString(android.media.MediaMetadata.METADATA_KEY_ARTIST);
             if (t != null) line = "♫  " + t + (a != null && !a.isEmpty() ? "  —  " + a : "");
+        } else if (npRemote != null && npRemote.playing) {
+            line = "♫  " + npRemote.title + (npRemote.artist.isEmpty() ? "" : "  —  " + npRemote.artist);
         }
         saverMusic.setVisibility(line != null ? View.VISIBLE : View.GONE);
         if (saverMusicSep != null) saverMusicSep.setVisibility(line != null ? View.VISIBLE : View.GONE);

@@ -23,7 +23,11 @@ header{display:flex;align-items:center;gap:10px;margin-bottom:22px}
 h1{font-size:18px;font-weight:600;margin:0;letter-spacing:-.02em}
 .by{margin-left:auto;font:11px ui-monospace,Menlo,monospace;color:#666;letter-spacing:.12em}
 .np{border:1px solid #2e2e2e;border-radius:12px;padding:14px;background:#0a0a0a;margin-bottom:14px;min-height:20px}
-.np .t{font-weight:600}.np .a{color:#a1a1a1;font-size:13px;margin-top:2px}
+.np .t{font-weight:600}
+.sp ol{margin:8px 0 12px;padding-left:20px;color:#a1a1a1;font-size:13px;line-height:1.5}.sp a{color:#1DB954}
+.sp code{display:block;background:#000;border:1px solid #2e2e2e;border-radius:8px;padding:8px;font-size:11px;word-break:break-all;margin:6px 0;color:#ededed;user-select:all;-webkit-user-select:all}
+.sp input{width:100%;font:inherit;font-size:14px;color:#ededed;background:#000;border:1px solid #2e2e2e;border-radius:10px;padding:12px;margin:6px 0 8px}
+.sp button{width:100%;padding:13px}.sp .go{background:#1DB954;border-color:#1DB954;color:#000;font-weight:600}.np .a{color:#a1a1a1;font-size:13px;margin-top:2px}
 .lbl{font:11px ui-monospace,Menlo,monospace;color:#666;letter-spacing:.14em;margin:20px 2px 8px}
 .row{display:grid;gap:8px}.c3{grid-template-columns:repeat(3,1fr)}.c4{grid-template-columns:repeat(4,1fr)}
 button{font:inherit;color:#ededed;background:#0a0a0a;border:1px solid #2e2e2e;border-radius:10px;padding:16px 6px;font-size:15px;
@@ -71,6 +75,8 @@ button.pri{background:#ededed;color:#000;border-color:#ededed;font-weight:600}
  <button onclick="api('night',{on:'0'},'Schlafmodus aus')">Aus</button>
  <button onclick="copyNight()">Kurzbefehl</button>
 </div>
+<div class="lbl">SPOTIFY · HANDY &amp; PC ANZEIGEN</div>
+<div class="np" id="sp"><div class="a">Lade …</div></div>
 <div class="lbl">APPS</div>
 <div class="apps" id="apps"></div>
 </div><div id="toast"></div>
@@ -91,7 +97,19 @@ async function status(){const j=await api('status');if(!j)return;const np=docume
  np.innerHTML='';const t=document.createElement('div');t.className='t';const a=document.createElement('div');a.className='a';
  if(j.title){t.textContent=(j.playing?'▶ ':'❚❚ ')+j.title;a.textContent=j.artist||j.app||''}else{t.textContent='Nichts läuft';a.textContent=j.front||''}
  np.appendChild(t);np.appendChild(a)}
-loadApps();status();setInterval(status,4000);
+async function spotify(){const j=await api('spotify');if(!j)return;const b=document.getElementById('sp');b.className='np sp';
+ if(j.connected){b.innerHTML='<div class="t" style="color:#1DB954">✓ Spotify verbunden</div><div class="a">Der Fernseher zeigt Musik von Handy, PC und TV.</div><div style="height:10px"></div><button id="spoff">Trennen</button>';
+  document.getElementById('spoff').onclick=async()=>{await api('spotifyoff',{},'Spotify getrennt');spotify()};return}
+ b.innerHTML='<div class="t">Einmalig einrichten (2 Min.)</div><ol>'
+ +'<li>Öffne <a href="https://developer.spotify.com/dashboard" target="_blank">developer.spotify.com/dashboard</a> und melde dich mit deinem Spotify an.</li>'
+ +'<li><b>Create app</b>: Name „CleanHome“, Beschreibung egal. Bei <b>Redirect URI</b> genau das hier einfügen:<code id="ru"></code>Haken bei <b>Web API</b>, speichern.</li>'
+ +'<li>Die <b>Client ID</b> der App kopieren und hier einfügen:</li></ol>'
+ +'<input id="cid" placeholder="Client ID (32 Zeichen)" autocomplete="off" autocapitalize="off" spellcheck="false">'
+ +'<button class="go" id="spgo">Mit Spotify verbinden</button>';
+ document.getElementById('ru').textContent=j.redirect;document.getElementById('cid').value=j.client||'';
+ document.getElementById('spgo').onclick=async()=>{const c=document.getElementById('cid').value.trim();
+  const r=await api('spotifyauth',{client:c});if(r&&r.ok){location.href=r.url}else{toast((r&&r.reason)||'Fehler')}}}
+loadApps();status();spotify();setInterval(status,4000);
 </script></body></html>
 """;
 }

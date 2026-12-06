@@ -81,6 +81,12 @@ public class RemoteServer {
                 q.put(URLDecoder.decode(k, "UTF-8"), URLDecoder.decode(v, "UTF-8"));
             }
             OutputStream out = sock.getOutputStream();
+            if (path.equals("/spotify-cb")) {          // Rueckkehr vom Spotify-Login (ohne Schluessel, per state geprueft)
+                String r;
+                try { r = handler.api("spotify-cb", q); } catch (Exception e) { r = "Fehler"; }
+                write(out, 200, "text/html; charset=utf-8", r);
+                return;
+            }
             String k = q.get("k");
             if (k == null || !java.security.MessageDigest.isEqual(key.getBytes(StandardCharsets.UTF_8), k.getBytes(StandardCharsets.UTF_8))) {
                 write(out, 403, "text/html; charset=utf-8",
