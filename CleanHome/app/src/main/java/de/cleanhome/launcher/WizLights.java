@@ -192,6 +192,24 @@ public class WizLights {
         }
     }
 
+    /** Antwortet die Lampe unter dieser Adresse? (blockiert max. ~1,5 s) */
+    public static boolean ping(String ip) {
+        try (DatagramSocket s = new DatagramSocket()) {
+            s.setSoTimeout(500);
+            byte[] q = "{\"method\":\"getPilot\",\"params\":{}}".getBytes(StandardCharsets.UTF_8);
+            for (int i = 0; i < 3; i++) {
+                s.send(new DatagramPacket(q, q.length, InetAddress.getByName(ip), PORT));
+                try {
+                    byte[] buf = new byte[1024];
+                    DatagramPacket pk = new DatagramPacket(buf, buf.length);
+                    s.receive(pk);
+                    return true;
+                } catch (SocketTimeoutException ignored) { }
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
     /** Sucht alle WiZ-Lampen im WLAN (ca. 3 s). */
     public void discover(String localIp, Callback cb) {
         new Thread(() -> {

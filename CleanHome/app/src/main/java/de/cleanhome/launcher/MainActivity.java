@@ -262,6 +262,7 @@ public class MainActivity extends Activity {
         closeVideoSession();              // aus einer Video-App zurueck -> ggf. in "Weiterschauen"
         // Zurueck/Home: Streaming-Apps um ihre aktuelle Weiterschauen-Liste bitten (jetzt und nach 2 Min. nochmal)
         ContinueWatching.refresh(this);
+        checkLamps();
         ui.removeCallbacks(spTick); ui.post(spTick);   // Spotify (Handy/PC/TV) abfragen
         ui.removeCallbacks(cwRefresh); ui.postDelayed(cwRefresh, 300);   // Reihe gleich neu sortieren
         ui.removeCallbacks(cwLater); ui.postDelayed(cwLater, 120_000);
@@ -2527,6 +2528,40 @@ public class MainActivity extends Activity {
         wizIps.clear();
         for (String s : p.getString(KEY_WIZ_IPS, "").split(",")) if (!s.isEmpty()) wizIps.add(s);
         wiz.setLamps(wizIps);
+    }
+
+    private long lampCheckAt;
+
+    /**
+     * Selbstheilung: Antwortet eine gespeicherte Lampe nicht mehr (z. B. neue IP nach Router-Neustart),
+     * sucht CleanHome die Lampen neu und tauscht die alte Adresse aus. Hoechstens alle 3 Minuten.
+     */
+    private void checkLamps() {
+        if (!wizOn || wizIps.isEmpty()) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lampCheckAt < 180_000) return;
+        lampCheckAt = now;
+        final List<String> saved = new ArrayList<>(wizIps);
+        new Thread(() -> {
+            List<String> dead = new ArrayList<>();
+            for (String ip : saved) if (!WizLights.ping(ip)) dead.add(ip);
+            if (dead.isEmpty()) return;
+            wiz.discover(localIp(), found -> ui.post(() -> {
+                List<String> fresh = new ArrayList<>();
+                for (String f : found) if (!saved.contains(f)) fresh.add(f);
+                if (fresh.isEmpty()) {
+                    android.util.Log.w("CleanHome", "WiZ: " + dead + " antworten nicht, keine neuen Lampen gefunden");
+                    return;
+                }
+                List<String> next = new ArrayList<>(saved);
+                for (int i = 0; i < dead.size() && i < fresh.size(); i++) next.set(next.indexOf(dead.get(i)), fresh.get(i));
+                wizIps.clear();
+                wizIps.addAll(next);
+                saveWiz();
+                toast("WiZ-Lampen neu verbunden");
+                scheduleLights(300);
+            }));
+        }, "wizCheck").start();
     }
 
     private void saveWiz() {
