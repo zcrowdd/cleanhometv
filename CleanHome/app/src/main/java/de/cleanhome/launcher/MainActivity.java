@@ -2562,6 +2562,17 @@ public class MainActivity extends Activity {
     /** Spotify spielt (Web API) - auf dem TV, Handy oder PC. */
     private boolean remoteMusic() { SpotifyApi.State r = npRemote; return npCtrl == null && r != null && r.playing; }
 
+    /** Spotify spielt auf diesem Fernseher (nicht auf Handy/PC). */
+    private boolean remoteOnTv() {
+        SpotifyApi.State r = npRemote;
+        if (!remoteMusic() || r == null) return false;
+        String t = r.deviceType == null ? "" : r.deviceType, n = r.device == null ? "" : r.device.toLowerCase(Locale.ROOT);
+        return t.equalsIgnoreCase("TV") || t.equalsIgnoreCase("STB") || n.contains("fire") || n.contains("cleanhome")
+                || SPOTIFY_PKG.equals(lastForegroundPkgSafe());
+    }
+
+    private String lastForegroundPkgSafe() { try { return HomeWatchService.lastForegroundPkg; } catch (Throwable e) { return null; } }
+
     /** Der Kern: aus der Situation den gewuenschten Lichtzustand berechnen. {weiss?, farbe/kelvin, helligkeit} */
     private int[] lightTarget() {
         final int P = android.media.session.PlaybackState.STATE_PLAYING;
@@ -2579,7 +2590,8 @@ public class MainActivity extends Activity {
             android.media.session.MediaController music = null;
             for (android.media.session.MediaController c : watched)
                 if (stateOf(c) == P && appKind(c.getPackageName()) != K_VIDEO && c.getMetadata() != null) { music = c; break; }
-            if ((music != null && npCtrl == music) || remoteMusic()) t = new int[]{2, npColor, 70};   // Musik laeuft -> Cover-Farben
+            if ((music != null && npCtrl == music) || remoteOnTv() || (npAmbientOn && remoteMusic()))
+                t = new int[]{2, npColor, 70};                                          // Musik auf dem TV / Cover-Hintergrund -> Cover-Farben
             else if (!appTileFocused()) t = new int[]{1, 4000, 55};                     // Einstellungen, Menue, Leiste -> neutrales Weiss
             else t = new int[]{0, lastAppColor, 70};                                    // Farbe der markierten Kachel
         } else {
@@ -2598,7 +2610,7 @@ public class MainActivity extends Activity {
             // Streaming-Dienste und Videos: CleanHome laesst die Lampen in Ruhe - sie laufen in dem Modus,
             // den sie vor CleanHome hatten (z. B. eigener Sync-/Szenen-Modus aus der WiZ-App).
             if (video != null || appKind(fg) == K_VIDEO) return null;
-            if ((music != null && npCtrl == music) || remoteMusic()) t = new int[]{2, npColor, 70};   // Musik (auch Spotify-App selbst) -> Cover-Farben
+            if ((music != null && npCtrl == music) || remoteOnTv()) t = new int[]{2, npColor, 70};   // Musik auf dem TV -> Cover-Farben
             else t = new int[]{0, brand, 60};                                          // andere App
             if (justLaunched) t[2] = 85;                                               // beim Start kurz kraeftig
         }
@@ -3931,6 +3943,7 @@ public class MainActivity extends Activity {
     private void showAmbient(boolean on) {
         if (npAmbientWrap == null || on == npAmbientOn) return;
         npAmbientOn = on;
+        scheduleLights(120);                                       // Licht folgt dem Hintergrund
         npAmbientWrap.animate().cancel();
         npArt.animate().scaleX(on ? 1.08f : 1f).scaleY(on ? 1.08f : 1f).translationZ(on ? dp(14) : 0)
                 .setDuration(380).setInterpolator(new DecelerateInterpolator(1.8f)).start();
@@ -4730,7 +4743,7 @@ public class MainActivity extends Activity {
         if (nightActive || lightManual != null || !wizOn || !wiz.hasLamps()) return;
         int h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
         int dim = (h >= 23 || h < 6) ? 25 : 45;
-        boolean music = remoteMusic() || (npCtrl != null && stateOf(npCtrl) == android.media.session.PlaybackState.STATE_PLAYING
+        boolean music = remoteOnTv() || (npCtrl != null && stateOf(npCtrl) == android.media.session.PlaybackState.STATE_PLAYING
                 && appKind(npCtrl.getPackageName()) != K_VIDEO);
         if (music) {                                 // Musik laeuft: Lampen in den Cover-Farben statt Ecken-Farben
             String k = "saverp" + paletteKey() + ":" + dim;
